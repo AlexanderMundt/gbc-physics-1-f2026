@@ -1,9 +1,3 @@
-/*
-Author:     Alexander Mundt 101632886
-Class:      GAME2005
-Professor:  Connor Smiley
-Assignment: Lab Exercise 7
-*/
 #include "raylib.h"
 #include "raymath.h"
 #include "raygui.h"
@@ -37,6 +31,11 @@ struct Collider
 
 constexpr Vector2 GRAVITY = { 0.0f, 100.0f };
 
+
+struct PhysicsBody;
+struct PhysicsWorld;
+using CollisionCallback = void(*)(PhysicsBody* self, PhysicsBody* other, Vector2 mtv, PhysicsWorld& world);
+
 struct PhysicsBody
 {
     Vector2 pos;
@@ -51,8 +50,15 @@ struct PhysicsBody
     float coeff_restitution;
 
     Collider collider;
+    CollisionCallback on_collision;
+
     bool collision;
     Color color;
+};
+
+struct PhysicsWorld
+{
+    std::vector<PhysicsBody> entities;
 };
 
 struct HitPair
@@ -148,12 +154,8 @@ std::vector<HitPair> DetectCollisions(const std::vector<PhysicsBody>& bodies)
     std::vector<HitPair> hits;
     for (size_t i = 0; i < bodies.size(); i++)
     {
-        for (size_t j = i; j < bodies.size(); j++)
+        for (size_t j = i + 1; j < bodies.size(); j++)
         {
-			//This is needed to avoid checking a body against itself
-            //which always resulted in a collision
-            if (i == j) continue;
-
             const PhysicsBody* a = &bodies[i];
             const PhysicsBody* b = &bodies[j];
 
@@ -204,37 +206,10 @@ std::vector<HitPair> DetectCollisions(const std::vector<PhysicsBody>& bodies)
 void ResolveCollisions(std::vector<HitPair> hits)
 {
     // Velocity resolution
-    for (HitPair& hit : hits)
+    for (HitPair hit : hits)
     {
-        float invMass1 = hit.a->mass_inverse;
-        float invMass2 = hit.b->mass_inverse;
-
-        float invMassSum = invMass1 + invMass2;
-
-        if (invMassSum == 0.0f)
-        {
-            continue;
-        }
-
-        Vector2 relativeVel = hit.a->vel - hit.b->vel;
-
-        //Impluse direction
-        Vector2 relativeNorm = Vector2Normalize(hit.mtv);
-
-        //If objects are already separating don't apply an impulse
-        if (Vector2DotProduct(relativeVel, relativeNorm) > 0.0f)
-        {
-            continue;
-        }
-
-        float coeffOfRestitution = fminf(hit.a->coeff_restitution, hit.b->coeff_restitution);
-
-        float impulseMagnitude = -(1.0f + coeffOfRestitution) * Vector2DotProduct(relativeVel, relativeNorm) / invMassSum;
-
-        Vector2 impulse = relativeNorm * impulseMagnitude;
-
-        hit.a->vel += impulse * invMass1;
-        hit.b->vel -= impulse * invMass2;
+        // Follow the formula on line 174 to the end of the file to complete this section using friction and impulse:
+        // https://github.com/gszauer/GamePhysicsCookbook/blob/master/Code/RigidbodyVolume.cpp#L174
     }
 
     // DO NOT CHANGE ANY CODE BELOW HERE!
@@ -257,6 +232,38 @@ void ResolveCollisions(std::vector<HitPair> hits)
     }
 }
 
+void DispatchCollisionCallbacks(std::vector<HitPair> hits, PhysicsWorld& world)
+{
+    for (HitPair hit : hits)
+    {
+        if (hit.a->on_collision != nullptr)
+            hit.a->on_collision(hit.a, hit.b, hit.mtv, world);
+
+        if (hit.b->on_collision != nullptr)
+            hit.b->on_collision(hit.b, hit.a, hit.mtv, world);
+    }
+}
+
+void OnBallCollision(PhysicsBody* self, PhysicsBody* other, Vector2 mtv, PhysicsWorld& world)
+{
+    self->color.r = GetRandomValue(0, 255);
+    self->color.g = GetRandomValue(0, 255);
+    self->color.b = GetRandomValue(0, 255);
+    self->color.a = 255;
+
+    // Hack to change motion prior to Lab 7
+    {
+        if (other->collider.type == COLLIDER_TYPE_PLANE)
+        {
+            self->vel = Vector2Reflect(self->vel, Vector2Normalize(mtv));
+        }
+        else
+        {
+            self->vel *= -1.0f;
+        }
+    }
+}
+
 class Scene
 {
 public:
@@ -267,24 +274,14 @@ public:
     virtual void Draw() {}
 };
 
-////Inclass version
-//enum SceneType : int
-//{
-//    SCENE_CIRCLES,
-//    SCENE_CIRCLE_PLANE,
-//    SCENE_BALL_PIT,
-//    SCENE_FRICTION,
-//    SCENE_IMPULSE,
-//    //SCENE_AABB,       <-- Lab Exercise 8
-//    SCENE_COUNT
-//};
-
-//LE7 version
 enum SceneType : int
 {
-    BOUNCY_BALL,
-    POOL_TABLE,
-	GALILEAN_CANNON,
+    SCENE_CIRCLES,
+    SCENE_CIRCLE_PLANE,
+    SCENE_BALL_PIT,
+    SCENE_FRICTION,
+    SCENE_IMPULSE,
+    //SCENE_AABB,       <-- Lab Exercise 8
     SCENE_COUNT
 };
 
@@ -443,7 +440,7 @@ public:
             wall_left.pos = { 0.0f, 400.0f };
             wall_left.collider.type = COLLIDER_TYPE_PLANE;
             wall_left.collider.normal = Vector2UnitX;
-            bodies.push_back(wall_left);
+            world.entities.push_back(wall_left);
         }
 
         {
@@ -451,7 +448,7 @@ public:
             wall_right.pos = { 800.0f, 400.0f };
             wall_right.collider.type = COLLIDER_TYPE_PLANE;
             wall_right.collider.normal = Vector2UnitX * -1.0f;
-            bodies.push_back(wall_right);
+            world.entities.push_back(wall_right);
         }
 
         {
@@ -459,7 +456,7 @@ public:
             wall_top.pos = { 400.0f, 0.0f };
             wall_top.collider.type = COLLIDER_TYPE_PLANE;
             wall_top.collider.normal = Vector2UnitY;
-            bodies.push_back(wall_top);
+            world.entities.push_back(wall_top);
         }
 
         {
@@ -467,13 +464,13 @@ public:
             wall_bottom.pos = { 400.0f, 800.0f };
             wall_bottom.collider.type = COLLIDER_TYPE_PLANE;
             wall_bottom.collider.normal = Vector2UnitY * -1.0f;
-            bodies.push_back(wall_bottom);
+            world.entities.push_back(wall_bottom);
         }
     }
 
     void Unload() final
     {
-        bodies.clear();
+        world.entities.clear();
     }
 
     void Update(float dt) final
@@ -485,56 +482,40 @@ public:
         {
             time = 0.0f;
 
-            PhysicsBody circle_light{};
-            circle_light.pos = { 400.0f, 400.0f };
-            circle_light.vel = Vector2Rotate(Vector2UnitY * -1.0f, GetRandomValue(-60, 60) * DEG2RAD) * 100.0f;
-            circle_light.mass_inverse = 1.0f;
-            circle_light.gravity_scale = 1.0f;
-            circle_light.drag = 1.0f;
-            circle_light.collider.type = COLLIDER_TYPE_CIRCLE;
-            circle_light.collider.radius = 20.0f;
-            circle_light.color.r = GetRandomValue(0, 255);
-            circle_light.color.g = GetRandomValue(0, 255);
-            circle_light.color.b = GetRandomValue(0, 255);
-            circle_light.color.a = 255;
-            bodies.push_back(circle_light);
+            PhysicsBody ball{};
+            ball.pos = { 400.0f, 400.0f };
+            ball.vel = Vector2Rotate(Vector2UnitY * -1.0f, GetRandomValue(-60, 60) * DEG2RAD) * 100.0f;
+            ball.mass_inverse = 1.0f;
+            ball.gravity_scale = 1.0f;
+            ball.drag = 1.0f;
+            ball.collider.type = COLLIDER_TYPE_CIRCLE;
+            ball.collider.radius = 20.0f;
+            ball.color.r = GetRandomValue(0, 255);
+            ball.color.g = GetRandomValue(0, 255);
+            ball.color.b = GetRandomValue(0, 255);
+            ball.color.a = 255;
+            ball.on_collision = OnBallCollision;
+            world.entities.push_back(ball);
         }
 
-        for (PhysicsBody& body : bodies)
-        {
-            body.collision = false;
+        for (PhysicsBody& body : world.entities)
             UpdateMotion(&body, dt);
-        }
 
-        std::vector<HitPair> hits = DetectCollisions(bodies);
+        std::vector<HitPair> hits = DetectCollisions(world.entities);
         ResolveCollisions(hits);
-
-        // "Hack" to see velocity-resolution in action.
-        // Filling in the "Velocity resolution" section for LE7 should remove the need for such hacks!
-        for (HitPair hit : hits)
-        {
-            if (hit.b->collider.type == COLLIDER_TYPE_PLANE)
-            {
-                hit.a->vel = Vector2Reflect(hit.a->vel, Vector2Normalize(hit.mtv));
-            }
-            else
-            {
-                hit.a->vel *= -1.0f;
-                hit.b->vel *= -1.0f;
-            }
-        }
+        DispatchCollisionCallbacks(hits, world);
     }
 
     void Draw() final
     {
-        for (PhysicsBody& body : bodies)
+        for (PhysicsBody& body : world.entities)
         {
             DrawBody(body, body.color);
         }
     }
 
 private:
-    std::vector<PhysicsBody> bodies;
+    PhysicsWorld world;
 };
 
 class FrictionScene : public Scene
@@ -549,9 +530,8 @@ public:
 
         Vector2 launch_force = Vector2UnitY * -10000.0f;
 
-        //Circle 1 light sticky
         circle_light_sticky = {};
-        circle_light_sticky.pos = { 100.0f, 400.0f };
+        circle_light_sticky.pos = { 200.0f, 400.0f };
 
         circle_light_sticky.mass_inverse = 1.0f / 2.0f;
         circle_light_sticky.coeff_friction = 0.1f;
@@ -563,51 +543,6 @@ public:
         circle_light_sticky.collider.radius = 20.0f;
 
         circle_light_sticky.force += launch_force;
-
-        //Circle 2 light grippy
-        circle_light_grippy = {};
-        circle_light_grippy.pos = { 200.0f, 400.0f };
-
-        circle_light_grippy.mass_inverse = 1.0f / 2.0f;
-        circle_light_grippy.coeff_friction = 0.8f;
-
-        circle_light_grippy.gravity_scale = 1.0f;
-        circle_light_grippy.drag = 1.0f;
-
-        circle_light_grippy.collider.type = COLLIDER_TYPE_CIRCLE;
-        circle_light_grippy.collider.radius = 20.0f;
-
-        circle_light_grippy.force += launch_force;
-
-        //Circle 3 heavy sticky
-        circle_heavy_sticky = {};
-        circle_heavy_sticky.pos = { 300.0f, 400.0f };
-
-        circle_heavy_sticky.mass_inverse = 1.0f / 8.0f;
-        circle_heavy_sticky.coeff_friction = 0.1f;
-
-        circle_heavy_sticky.gravity_scale = 1.0f;
-        circle_heavy_sticky.drag = 1.0f;
-
-        circle_heavy_sticky.collider.type = COLLIDER_TYPE_CIRCLE;
-        circle_heavy_sticky.collider.radius = 20.0f;
-
-        circle_heavy_sticky.force += launch_force;
-
-        //Circle 4 heavy grippy
-        circle_heavy_grippy = {};
-        circle_heavy_grippy.pos = { 400.0f, 400.0f };
-
-        circle_heavy_grippy.mass_inverse = 1.0f / 8.0f;
-        circle_heavy_grippy.coeff_friction = 0.8f;
-
-        circle_heavy_grippy.gravity_scale = 1.0f;
-        circle_heavy_grippy.drag = 1.0f;
-
-        circle_heavy_grippy.collider.type = COLLIDER_TYPE_CIRCLE;
-        circle_heavy_grippy.collider.radius = 20.0f;
-
-        circle_heavy_grippy.force += launch_force;
     }
 
     void Update(float dt) final
@@ -617,54 +552,11 @@ public:
         if (IsKeyDown(KEY_Q))
             plane.collider.normal = Vector2Rotate(plane.collider.normal, -100.0f * DEG2RAD * dt);
 
-        //Circle 1 light sticky
+        UpdateMotion(&circle_light_sticky, dt);
+
         Vector2 mtv = Vector2Zeros;
         circle_light_sticky.collision = HitTestCirclePlane(circle_light_sticky.pos, circle_light_sticky.collider.radius, plane.pos, plane.collider.normal, &mtv);
-        Vector2 fNet = Vector2Zeros;
-        if (circle_light_sticky.collision)
-        {
-            fNet = CalculateFriction(circle_light_sticky, plane);
-        }
         circle_light_sticky.pos += mtv;
-        circle_light_sticky.force += fNet;
-
-        //Circle 2 light grippy
-        mtv = Vector2Zeros;
-        circle_light_grippy.collision = HitTestCirclePlane(circle_light_grippy.pos, circle_light_grippy.collider.radius, plane.pos, plane.collider.normal, &mtv);
-        fNet = Vector2Zeros;
-        if (circle_light_grippy.collision)
-        {
-            fNet = CalculateFriction(circle_light_grippy, plane);
-        }
-        circle_light_grippy.pos += mtv;
-        circle_light_grippy.force += fNet;
-
-        //Circle 3 heavy sticky
-        mtv = Vector2Zeros;
-        circle_heavy_sticky.collision = HitTestCirclePlane(circle_heavy_sticky.pos, circle_heavy_sticky.collider.radius, plane.pos, plane.collider.normal, &mtv);
-        fNet = Vector2Zeros;
-        if (circle_heavy_sticky.collision)
-        {
-            fNet = CalculateFriction(circle_heavy_sticky, plane);
-        }
-        circle_heavy_sticky.pos += mtv;
-        circle_heavy_sticky.force += fNet;
-
-        //Circle 3 heavy sticky
-        mtv = Vector2Zeros;
-        circle_heavy_grippy.collision = HitTestCirclePlane(circle_heavy_grippy.pos, circle_heavy_grippy.collider.radius, plane.pos, plane.collider.normal, &mtv);
-        fNet = Vector2Zeros;
-        if (circle_heavy_grippy.collision)
-        {
-            fNet = CalculateFriction(circle_heavy_grippy, plane);
-        }
-        circle_heavy_grippy.pos += mtv;
-        circle_heavy_grippy.force += fNet;
-
-        UpdateMotion(&circle_light_sticky, dt);
-        UpdateMotion(&circle_light_grippy, dt);
-        UpdateMotion(&circle_heavy_sticky, dt);
-        UpdateMotion(&circle_heavy_grippy, dt);
     }
 
     void Draw() final
@@ -672,51 +564,33 @@ public:
         DrawBody(plane, LIGHTGRAY);
 
         DrawBody(circle_light_sticky, RED);
-        DrawBody(circle_light_grippy, GREEN);
-        DrawBody(circle_heavy_sticky, BLUE);
-        DrawBody(circle_heavy_grippy, YELLOW);
 
-        DrawForces(circle_light_sticky, plane);
-        DrawForces(circle_light_grippy, plane);
-        DrawForces(circle_heavy_sticky, plane);
-        DrawForces(circle_heavy_grippy, plane);
+        Vector2 fg = GRAVITY / circle_light_sticky.mass_inverse;
+        Vector2 fn = plane.collider.normal * Vector2Length(fg);
+        Vector2 ff = Vector2Tangent(circle_light_sticky.vel * -1.0f, plane.collider.normal);
+
+        DrawLineEx(circle_light_sticky.pos, circle_light_sticky.pos + fg, 4.0f, PURPLE);
+        DrawLineEx(circle_light_sticky.pos, circle_light_sticky.pos + fn, 4.0f, GREEN);
+        DrawLineEx(circle_light_sticky.pos, circle_light_sticky.pos + ff, 4.0f, GOLD);
     }
 
 private:
 
     // LE6 TODO -- setup the remaining 3 circles accordingly and add them to the simulation!
     PhysicsBody circle_light_sticky;
-    PhysicsBody circle_light_grippy;
-    PhysicsBody circle_heavy_sticky;
-    PhysicsBody circle_heavy_grippy;
+    //PhysicsBody circle_light_grippy;
+    //PhysicsBody circle_heavy_sticky;
+    //PhysicsBody circle_heavy_grippy;
     PhysicsBody plane;
 
-    // LE6
-    void DrawForces(PhysicsBody circle, PhysicsBody plane)
+    // LE6 TODO -- complete this function
+    void DrawForces(PhysicsBody circle_light, PhysicsBody plane)
     {
-        Vector2 fg = GRAVITY / circle.mass_inverse;
-        Vector2 fn = plane.collider.normal * Vector2Length(fg);
-        Vector2 ff = Vector2Tangent(circle.vel * -circle.coeff_friction, plane.collider.normal);
 
-        DrawLineEx(circle.pos, circle.pos + fn, 4.0f, GREEN);
-        DrawLineEx(circle.pos, circle.pos + ff, 4.0f, ORANGE);
-        DrawLineEx(circle.pos, circle.pos + fg, 4.0f, PURPLE);
-        DrawLineEx(circle.pos, circle.pos + circle.vel * 0.5, 4.0f, RED);
-    }
-
-    Vector2 CalculateFriction(PhysicsBody circle, PhysicsBody plane)
-    {
-        Vector2 fg = GRAVITY / circle.mass_inverse;
-        Vector2 fn = plane.collider.normal * Vector2Length(fg);
-        Vector2 ff = Vector2Tangent(circle.vel * -circle.coeff_friction, plane.collider.normal);
-
-        //We are already applying the force of gravity elsewhere so just add the remaining two factors in
-        return fn + ff;
     }
 };
 
-//LE7 1
-class BouncyBallScene : public Scene
+class ImpulseScene : public Scene
 {
 public:
     void Load() final
@@ -726,8 +600,6 @@ public:
             ground.pos = { 400.0f, 600.0f };
             ground.collider.type = COLLIDER_TYPE_PLANE;
             ground.collider.normal = Vector2UnitY * -1.0f;
-            ground.coeff_restitution = 1.0f;
-            ground.color = BLUE;
             bodies.push_back(ground);
         }
 
@@ -735,20 +607,6 @@ public:
         // TODO -- add bouncy ball vs pool balls vs Galilean Cannon configurations here
         // Consider making 3 separate initialization functions then reloading your scene accordingly to switch configurations
         // Alternatively, you may make 3 separate scenes, do whatever's easiest to you!
-
-		PhysicsBody bouncyBall{};
-		bouncyBall.pos = { 400.0f, 200.0f };
-		bouncyBall.collider.type = COLLIDER_TYPE_CIRCLE;
-        bouncyBall.collider.radius = 20.0f;
-
-        bouncyBall.mass_inverse = 1.0f / 1.0f;
-        bouncyBall.gravity_scale = 1.0f;
-        bouncyBall.drag = 1.0f;
-        bouncyBall.coeff_restitution = 0.75f;
-
-        bouncyBall.color = ORANGE;
-
-        bodies.push_back(bouncyBall);
     }
 
     void Unload() final
@@ -771,96 +629,9 @@ public:
         // Color based on collision status, otherwise DrawBody will render your body as BLANK (invisible) unless you've explicitly specified said body's color
         for (HitPair hit : hits)
             hit.a->collision = hit.b->collision = true;
-        //for (PhysicsBody& body : bodies)
-        //    body.color = body.collision ? RED : body.color;
-
-        ResolveCollisions(hits);
-    }
-
-    void Draw() final
-    {
         for (PhysicsBody& body : bodies)
-        {
-            DrawBody(body, body.collision ? RED : body.color);
-        }
+            body.color = body.collision ? RED : GREEN;
 
-        //PhysicsBody* bouncyBall = &bodies.back();
-
-        //DrawText(TextFormat("Ball Inverse Mass %.1f", bouncyBall->mass_inverse), 32.0f, 30.0f, 16, DARKGRAY);
-        //GuiSlider(Rectangle{ 20.0f, 50.0f, 160.0f, 40.0f }, "0.1", "1", &bouncyBall->mass_inverse, 0.1f, 1.0f);
-    }
-
-private:
-    std::vector<PhysicsBody> bodies;
-};
-
-//LE7 2
-class PoolTableScene : public Scene
-{
-public:
-    void Load() final
-    {
-        {
-            PhysicsBody table{};
-            table.pos = { 400.0f, 600.0f };
-            table.collider.type = COLLIDER_TYPE_PLANE;
-            table.collider.normal = Vector2UnitY * -1.0f;
-            table.coeff_restitution = 0.0f; //Table should not bounce the balls in this scene
-            table.color = GREEN;
-            bodies.push_back(table);
-        }
-
-        //Ball1
-		PhysicsBody purpleBall{};
-		purpleBall.pos = { 50.0f, 580.0f };
-		purpleBall.collider.type = COLLIDER_TYPE_CIRCLE;
-        purpleBall.collider.radius = 20.0f;
-
-        purpleBall.mass_inverse = purpleBallInverseMass;
-        purpleBall.gravity_scale = 1.0f;
-        purpleBall.drag = 1.0f;
-        purpleBall.coeff_restitution = 0.75f;
-
-        purpleBall.color = PURPLE;
-
-        //Pool cue hit force
-		purpleBall.force += Vector2UnitX * purpleBallInitialVelocityX;
-
-        bodies.push_back(purpleBall);
-
-        //Ball2
-		PhysicsBody orangeBall{};
-		orangeBall.pos = { 500.0f, 580.0f };
-		orangeBall.collider.type = COLLIDER_TYPE_CIRCLE;
-        orangeBall.collider.radius = 20.0f;
-
-        orangeBall.mass_inverse = orangeBallInverseMass;
-        orangeBall.gravity_scale = 1.0f;
-        orangeBall.drag = 1.0f;
-        orangeBall.coeff_restitution = 0.75f;
-
-        orangeBall.color = ORANGE;
-
-        bodies.push_back(orangeBall);
-    }
-
-    void Unload() final
-    {
-        bodies.clear();
-    }
-
-    void Update(float dt) final
-    {
-        for (PhysicsBody& body : bodies)
-        {
-            body.collision = false;
-            UpdateMotion(&body, dt);
-        }
-
-        std::vector<HitPair> hits = DetectCollisions(bodies);
-
-        for (HitPair hit : hits)
-            hit.a->collision = hit.b->collision = true;
 
         ResolveCollisions(hits);
     }
@@ -871,124 +642,10 @@ public:
         {
             DrawBody(body, body.color);
         }
-
-        PhysicsBody* purpleBall = &bodies[1];
-
-        DrawText(TextFormat("Purple Ball Inverse Mass (lower is heavier): %.1f", purpleBallInverseMass), 25.0f, 30.0f, 16, DARKGRAY);
-        GuiSlider(Rectangle{ 20.0f, 50.0f, 270.0f, 40.0f }, "0.1", "1", &purpleBallInverseMass, 0.1f, 1.0f);
-        DrawText(TextFormat("Purple Ball Inverse Mass (current): %.1f", purpleBall->mass_inverse), 32.0f, 95.0f, 16, DARKGRAY);
-
-        DrawText(TextFormat("Purple Ball Initial Velocity: %.1f", purpleBallInitialVelocityX), 425.0f, 30.0f, 16, DARKGRAY);
-        GuiSlider(Rectangle{ 420.0f, 50.0f, 270.0f, 40.0f }, "1", "50000", &purpleBallInitialVelocityX, 1.0f, 50000.0f);
-        DrawText("Reload (R) to update velocity", 425.0f, 95.0f, 16, DARKGRAY);
-
-        PhysicsBody* orangeBall = &bodies[2];
-
-        DrawText(TextFormat("Orange Ball Inverse Mass (lower is heavier): %.1f", orangeBallInverseMass), 25.0f, 130.0f, 16, DARKGRAY);
-        GuiSlider(Rectangle{ 20.0f, 150.0f, 270.0f, 40.0f }, "0.1", "1", &orangeBallInverseMass, 0.1f, 1.0f);
-        DrawText(TextFormat("Orange Ball Inverse Mass (current): %.1f", orangeBall->mass_inverse), 25.0f, 195.0f, 16, DARKGRAY);
-
     }
 
 private:
     std::vector<PhysicsBody> bodies;
-    float purpleBallInverseMass = 1.0f / 1.0f;
-	float purpleBallInitialVelocityX = 10000.0f;
-    float orangeBallInverseMass = 1.0f / 1.0f;
-};
-
-//LE7 3
-class GalileanCannonScene : public Scene
-{
-public:
-    void Load() final
-    {
-        {
-            PhysicsBody ground{};
-            ground.pos = { 400.0f, 600.0f };
-            ground.collider.type = COLLIDER_TYPE_PLANE;
-            ground.collider.normal = Vector2UnitY * -1.0f;
-            ground.coeff_restitution = 1.0f;
-            ground.color = GRAY;
-            bodies.push_back(ground);
-        }
-
-        //Ball1
-		PhysicsBody purpleBall{};
-		purpleBall.pos = { 400.0f, 180.0f };
-		purpleBall.collider.type = COLLIDER_TYPE_CIRCLE;
-        purpleBall.collider.radius = 20.0f;
-
-        purpleBall.mass_inverse = purpleBallInverseMass;
-        purpleBall.gravity_scale = 1.0f;
-        purpleBall.drag = 1.0f;
-        purpleBall.coeff_restitution = 0.75f;
-
-        purpleBall.color = PURPLE;
-
-        bodies.push_back(purpleBall);
-
-        //Ball2
-		PhysicsBody orangeBall{};
-		orangeBall.pos = { 400.0f, 200.0f };
-		orangeBall.collider.type = COLLIDER_TYPE_CIRCLE;
-        orangeBall.collider.radius = 20.0f;
-
-        orangeBall.mass_inverse = orangeBallInverseMass;
-        orangeBall.gravity_scale = 1.0f;
-        orangeBall.drag = 1.0f;
-        orangeBall.coeff_restitution = 0.75f;
-
-        orangeBall.color = ORANGE;
-
-        bodies.push_back(orangeBall);
-    }
-
-    void Unload() final
-    {
-        bodies.clear();
-    }
-
-    void Update(float dt) final
-    {
-        for (PhysicsBody& body : bodies)
-        {
-            body.collision = false;
-            UpdateMotion(&body, dt);
-        }
-
-        std::vector<HitPair> hits = DetectCollisions(bodies);
-
-        for (HitPair hit : hits)
-            hit.a->collision = hit.b->collision = true;
-
-        ResolveCollisions(hits);
-    }
-
-    void Draw() final
-    {
-        for (PhysicsBody& body : bodies)
-        {
-            DrawBody(body, body.color);
-        }
-
-        PhysicsBody* purpleBall = &bodies[1];
-
-        DrawText(TextFormat("Purple Ball Inverse Mass (lower is heavier): %.1f", purpleBallInverseMass), 25.0f, 30.0f, 16, DARKGRAY);
-        GuiSlider(Rectangle{ 20.0f, 50.0f, 270.0f, 40.0f }, "0.1", "1", &purpleBallInverseMass, 0.1f, 1.0f);
-        DrawText(TextFormat("Purple Ball Inverse Mass (current): %.1f", purpleBall->mass_inverse), 25.0f, 95.0f, 16, DARKGRAY);
-
-        PhysicsBody* orangeBall = &bodies[2];
-
-        DrawText(TextFormat("Orange Ball Inverse Mass (lower is heavier): %.1f", orangeBallInverseMass), 25.0f, 130.0f, 16, DARKGRAY);
-        GuiSlider(Rectangle{ 20.0f, 150.0f, 270.0f, 40.0f }, "0.1", "1", &orangeBallInverseMass, 0.1f, 1.0f);
-        DrawText(TextFormat("Orange Ball Inverse Mass (current): %.1f", orangeBall->mass_inverse), 25.0f, 195.0f, 16, DARKGRAY);
-    }
-
-private:
-    std::vector<PhysicsBody> bodies;
-    float purpleBallInverseMass = 1.0f / 1.0f;
-    float orangeBallInverseMass = 1.0f / 2.0f;
 };
 
 int main()
@@ -998,26 +655,20 @@ int main()
     SetTargetFPS(60);
 
     const char* scene_names[SCENE_COUNT];
-	scene_names[BOUNCY_BALL] = "Bouncy Ball Test";
-	scene_names[POOL_TABLE] = "Pool Table Test";
-	scene_names[GALILEAN_CANNON] = "Galilean Cannon Test";
-    //scene_names[SCENE_CIRCLES] = "Circle-Circle Test";
-    //scene_names[SCENE_CIRCLE_PLANE] = "Circle-Plane Test";
-    //scene_names[SCENE_BALL_PIT] = "Ball Pit";
-    //scene_names[SCENE_FRICTION] = "Friction Test (LE6)";
-    //scene_names[SCENE_IMPULSE] = "Impulse Test (LE7)";
+    scene_names[SCENE_CIRCLES] = "Circle-Circle Test";
+    scene_names[SCENE_CIRCLE_PLANE] = "Circle-Plane Test";
+    scene_names[SCENE_BALL_PIT] = "Ball Pit";
+    scene_names[SCENE_FRICTION] = "Friction Test (LE6)";
+    scene_names[SCENE_IMPULSE] = "Impulse Test (LE7)";
 
     Scene* scenes[SCENE_COUNT];
-	scenes[BOUNCY_BALL] = new BouncyBallScene;
-	scenes[POOL_TABLE] = new PoolTableScene;
-	scenes[GALILEAN_CANNON] = new GalileanCannonScene;
-    //scenes[SCENE_CIRCLES] = new CircleTestScene;
-    //scenes[SCENE_CIRCLE_PLANE] = new CirclePlaneTestScene;
-    //scenes[SCENE_BALL_PIT] = new BallPitScene;
-    //scenes[SCENE_FRICTION] = new FrictionScene;
-    //scenes[SCENE_IMPULSE] = new ImpulseScene;
+    scenes[SCENE_CIRCLES] = new CircleTestScene;
+    scenes[SCENE_CIRCLE_PLANE] = new CirclePlaneTestScene;
+    scenes[SCENE_BALL_PIT] = new BallPitScene;
+    scenes[SCENE_FRICTION] = new FrictionScene;
+    scenes[SCENE_IMPULSE] = new ImpulseScene;
 
-    int scene_index = 0;
+    int scene_index = SCENE_COUNT - 1;
     scenes[scene_index]->Load();
     SetWindowTitle(scene_names[scene_index]);
 
