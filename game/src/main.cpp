@@ -2,7 +2,7 @@
 Author:     Alexander Mundt 101632886
 Class:      GAME2005
 Professor:  Connor Smiley
-Assignment: Lab Exercise 7
+Assignment: Lab Exercise 8
 */
 #include "raylib.h"
 #include "raymath.h"
@@ -121,6 +121,7 @@ bool HitTestCirclePlane(Vector2 pos_circle, float radius, Vector2 pos_plane, Vec
     return collision;
 }
 
+//LE8
 bool HitTestAABBs(Vector2 posA, Vector2 halfExtentsA, Vector2 posB, Vector2 halfExtentsB, Vector2* mtv = nullptr)
 {
     float deltaX = posA.x - posB.x;
@@ -154,6 +155,7 @@ bool HitTestAABBs(Vector2 posA, Vector2 halfExtentsA, Vector2 posB, Vector2 half
     return true;
 }
 
+//LE8
 bool HitTestCircleAABB(Vector2 circlePos, float radius, Vector2 boxPos, Vector2 halfExtents, Vector2* mtv = nullptr)
 {
     bool collision = false;
@@ -1103,6 +1105,7 @@ private:
     float orangeBallInverseMass = 1.0f / 2.0f;
 };
 
+//LE8
 class AABBTestScene : public Scene
 {
 public:
